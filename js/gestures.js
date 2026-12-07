@@ -28,6 +28,16 @@ let video = null;
 let lastVideoTime = -1;
 let consecutiveErrors = 0;
 
+/**
+ * 数字手势（伸 1 / 2 / 3 指选照片）的防抖状态。
+ * 同一个数字要连续保持 NUMBER_HOLD_MS 才触发；触发后在手势
+ * 换掉之前不重复触发，避免停在 FOCUS 里反复重选同一张。
+ */
+const NUMBER_HOLD_MS = 500;
+let numberCandidate = 0;   // 正在保持中的数字，0 表示当前不是数字手势
+let numberCandidateSince = 0;
+let numberFired = 0;       // 已经触发过的数字
+
 /** @returns {Promise<boolean>} 手势是否成功启用 */
 export async function initGestures() {
     video = document.getElementById('webcam');
@@ -100,6 +110,8 @@ function predictWebcam() {
 function processGestures(result) {
     if (!result.landmarks?.length) {
         STATE.hand.detected = false;
+        numberCandidate = 0;
+        numberFired = 0;
         setStatus('未检测到手');
         setDebug('—');
         return;
@@ -133,11 +145,50 @@ function processGestures(result) {
     const extensionRatio = avgTipDist / handSize;
     const pinchRatio = Math.hypot(lm[4].x - lm[8].x, lm[4].y - lm[8].y) / handSize;
 
+    /**
+     * 数字手势计数：食指 / 中指 / 无名指，指尖（画面里）高于对应 PIP 关节
+     * 算伸展（图像坐标 y 向下，所以 tip.y < pip.y）。拇指不计入 —— 它在
+     * 很多手型里都会翘着，算进去数字就永远对不上。小指必须收起：
+     * 四指全伸是张掌（=4），不许落进数字判定。
+     */
+    const fingerPairs = [[8, 6], [12, 10], [16, 14]]; // [tip, pip] × 食指/中指/无名指
+    const fingerCount = fingerPairs.filter(([tip, pip]) => lm[tip].y < lm[pip].y).length;
+    const pinkyExtended = lm[20].y < lm[18].y;
+
     setDebug(
-        `size ${handSize.toFixed(3)} · ext ${extensionRatio.toFixed(2)} · pinch ${pinchRatio.toFixed(2)}`
+        `size ${handSize.toFixed(3)} · ext ${extensionRatio.toFixed(2)} · pinch ${pinchRatio.toFixed(2)}` +
+        ` · fingers ${fingerCount}${pinkyExtended ? '+pinky' : ''}`
     );
 
     const g = CONFIG.gestures;
+
+    /**
+     * 数字手势优先于握拳 / 捏合 / 张掌判定：伸 2 指时两根收起的手指会把
+     * extensionRatio 拉到握拳区间，先判握拳就永远轮不到数字。
+     * 命中后本帧直接返回，保持期间也不让下面的判定改模式。
+     */
+    const isNumberPose = !pinkyExtended && fingerCount >= 1 && fingerCount <= 3;
+    if (isNumberPose) {
+        if (numberCandidate !== fingerCount) {
+            numberCandidate = fingerCount;
+            numberCandidateSince = performance.now();
+        }
+        if (numberFired !== fingerCount && performance.now() - numberCandidateSince >= NUMBER_HOLD_MS) {
+            // 和捏合放大走同一条路（mode=FOCUS + focusTarget），只是目标按序号指定：
+            // particleSystem 里照片的顺序就是 manifest 的顺序（见 photos.js 的顺序加载）
+            const photos = particleSystem.filter((p) => p.type === 'PHOTO');
+            const target = photos[fingerCount - 1];
+            if (target) {
+                STATE.mode = 'FOCUS';
+                STATE.focusTarget = target.mesh;
+                numberFired = fingerCount;
+            }
+        }
+        setStatus(numberFired === fingerCount ? `第 ${fingerCount} 张照片` : `保持手势 · 选中第 ${fingerCount} 张`);
+        return;
+    }
+    numberCandidate = 0;
+    numberFired = 0;
 
     // 先判握拳：否则大拇指贴近食指时会被误判成「捏合」
     if (extensionRatio < g.fistExtensionRatio) {

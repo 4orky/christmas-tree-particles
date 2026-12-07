@@ -38,12 +38,24 @@ function boot() {
 
     loadInitialPhotos();
 
-    if (isDemoMode()) return;
+    if (isDemoMode()) {
+        document.getElementById('start-gestures-btn')?.remove();
+        return;
+    }
 
-    setStatus('正在加载手势模型…');
-    initGestures().then((ok) => {
-        if (ok) return;
-        console.info('[tree] 手势不可用，可用鼠标拖拽旋转、滚轮缩放，T / S 切换形态');
+    // 摄像头授权要由用户手势触发，且页面上只留这一个按钮：点了才加载模型、开摄像头
+    const startBtn = document.getElementById('start-gestures-btn');
+    setStatus('点『开启手势』开始');
+    startBtn?.addEventListener('click', async () => {
+        startBtn.disabled = true;
+        setStatus('正在加载手势模型…');
+        const ok = await initGestures();
+        if (ok) {
+            startBtn.remove();
+        } else {
+            startBtn.disabled = false;
+            console.info('[tree] 手势不可用，可用鼠标拖拽旋转、滚轮缩放，T / S 切换形态');
+        }
     });
 }
 

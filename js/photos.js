@@ -46,7 +46,9 @@ export async function loadInitialPhotos() {
     const local = await readManifest();
 
     if (local.length) {
-        await Promise.all(local.map((name) => loadPhoto(`./images/${name}`)));
+        // 顺序加载而非 Promise.all：保证 particleSystem 里照片的先后
+        // 就是 manifest 的顺序，数字手势的「第 N 张」才对得上
+        for (const name of local) await loadPhoto(`./images/${name}`);
     } else {
         await Promise.all(CONFIG.preload.fallbackImages.map((url) => loadPhoto(url)));
     }

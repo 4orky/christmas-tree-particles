@@ -94,6 +94,30 @@ h1 {
     text-shadow: 0 0 24px rgba(252, 238, 167, 0.45);
 }
 
+/* ============ 使用说明与启动按钮（v2 定制版页面上仅剩的文字与按钮） ============ */
+.instructions {
+    margin: 18px 16px 0;
+    max-width: 560px;
+    color: rgba(255, 255, 255, 0.78);
+    font-size: 13px;
+    line-height: 1.9;
+    letter-spacing: 1px;
+    text-align: center;
+}
+
+#start-gestures-btn {
+    margin-top: 16px;
+    pointer-events: auto;
+    font-size: 13px;
+    letter-spacing: 3px;
+    text-transform: none;
+}
+
+#start-gestures-btn:disabled {
+    opacity: 0.5;
+    cursor: wait;
+}
+
 /* ============ 控制按钮 ============ */
 .controls-wrapper {
     position: absolute;
