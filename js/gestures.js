@@ -16,7 +16,7 @@ const MODEL_PATH = './assets/hand_landmarker.task';
 const MODE_LABEL = {
     TREE: '握拳 · 聚成树',
     SCATTER: '张开 · 星云',
-    FOCUS: '捏合 · 看照片',
+    FOCUS: '照片 · 放大',
 };
 
 // 连续出错多少帧才提示用户（偶发单帧失败不值得打扰）
@@ -36,6 +36,20 @@ const NUMBER_HOLD_MS = 500;
 let numberCandidate = 0;   // 正在保持中的数字，0 表示当前不是数字手势
 let numberCandidateSince = 0;
 let numberFired = 0;       // 已经触发过的数字
+
+/**
+ * 五指计数：四指看指尖是否高于对应 PIP 关节（图像坐标 y 向下，
+ * tip.y < pip.y 算伸直）；拇指看指尖离小指指根的距离是否明显大于
+ * 拇指第二节离小指指根的距离（伸直时指尖远离掌心）。
+ * 返回 { four, total }：four 是四指伸直数，total 再加上拇指。
+ */
+function countFingers(lm) {
+    const pairs = [[8, 6], [12, 10], [16, 14], [20, 18]];
+    const four = pairs.filter(([tip, pip]) => lm[tip].y < lm[pip].y).length;
+    const dTip = Math.hypot(lm[4].x - lm[17].x, lm[4].y - lm[17].y);
+    const dIp = Math.hypot(lm[3].x - lm[17].x, lm[3].y - lm[17].y);
+    return { four, total: four + (dTip > dIp * 1.08 ? 1 : 0) };
+}
 
 /** @returns {Promise<boolean>} 手势是否成功启用 */
 export async function initGestures() {
@@ -151,69 +165,73 @@ function processGestures(result) {
         tips.reduce((sum, t) => sum + Math.hypot(t.x - wrist.x, t.y - wrist.y), 0) / tips.length;
 
     const extensionRatio = avgTipDist / handSize;
-    const pinchRatio = Math.hypot(lm[4].x - lm[8].x, lm[4].y - lm[8].y) / handSize;
 
-    /**
-     * 数字手势计数：食指 / 中指 / 无名指，指尖（画面里）高于对应 PIP 关节
-     * 算伸展（图像坐标 y 向下，所以 tip.y < pip.y）。拇指不计入 —— 它在
-     * 很多手型里都会翘着，算进去数字就永远对不上。小指必须收起：
-     * 四指全伸是张掌（=4），不许落进数字判定。
-     */
-    const fingerPairs = [[8, 6], [12, 10], [16, 14]]; // [tip, pip] × 食指/中指/无名指
-    const fingerCount = fingerPairs.filter(([tip, pip]) => lm[tip].y < lm[pip].y).length;
-    const pinkyExtended = lm[20].y < lm[18].y;
+    // 五指计数（2026-12-07 用户定版，与普通版同口径）：五指全数，
+    // 伸几根放大第几张，最多 5 张；四指全收时不算数字，防握拳误触；
+    // 捏合手势已去掉。
+    const { four, total } = countFingers(lm);
+    const numberPose = four >= 1 ? total : 0;
 
     setDebug(
-        `size ${handSize.toFixed(3)} · ext ${extensionRatio.toFixed(2)} · pinch ${pinchRatio.toFixed(2)}` +
-        ` · fingers ${fingerCount}${pinkyExtended ? '+pinky' : ''}`
+        `size ${handSize.toFixed(3)} · ext ${extensionRatio.toFixed(2)} · fingers ${total}`
     );
 
     const g = CONFIG.gestures;
 
     /**
-     * 数字手势优先于握拳 / 捏合 / 张掌判定：伸 2 指时两根收起的手指会把
+     * 数字手势优先于握拳 / 张掌判定：伸 2 指时两根收起的手指会把
      * extensionRatio 拉到握拳区间，先判握拳就永远轮不到数字。
-     * 命中后本帧直接返回，保持期间也不让下面的判定改模式。
+     * 1–4 指命中后本帧直接返回；5 指就是张掌，先散开、保持满时限才放大第 5 张。
+     * 照片顺序就是 manifest 的顺序（见 photos.js 的顺序加载）。
      */
-    const isNumberPose = !pinkyExtended && fingerCount >= 1 && fingerCount <= 3;
-    if (isNumberPose) {
-        if (numberCandidate !== fingerCount) {
-            numberCandidate = fingerCount;
+    const photos = particleSystem.filter((p) => p.type === 'PHOTO');
+    const tryFireNumber = (count) => {
+        if (numberCandidate !== count) {
+            numberCandidate = count;
             numberCandidateSince = performance.now();
         }
-        if (numberFired !== fingerCount && performance.now() - numberCandidateSince >= NUMBER_HOLD_MS) {
-            // 和捏合放大走同一条路（mode=FOCUS + focusTarget），只是目标按序号指定：
-            // particleSystem 里照片的顺序就是 manifest 的顺序（见 photos.js 的顺序加载）
-            const photos = particleSystem.filter((p) => p.type === 'PHOTO');
-            const target = photos[fingerCount - 1];
+        if (numberFired !== count && performance.now() - numberCandidateSince >= NUMBER_HOLD_MS) {
+            const target = photos[count - 1];
             if (target) {
                 STATE.mode = 'FOCUS';
                 STATE.focusTarget = target.mesh;
-                numberFired = fingerCount;
             }
+            numberFired = count;
         }
-        setStatus(numberFired === fingerCount ? `第 ${fingerCount} 张照片` : `保持手势 · 选中第 ${fingerCount} 张`);
+        return numberFired === count;
+    };
+
+    if (numberPose >= 1 && numberPose <= 4) {
+        const fired = tryFireNumber(numberPose);
+        const target = photos[numberPose - 1];
+        setStatus(fired
+            ? (target ? `第 ${numberPose} 张照片` : `没有第 ${numberPose} 张 · 一共 ${photos.length} 张`)
+            : `保持手势 · 选中第 ${numberPose} 张`);
         return;
     }
-    numberCandidate = 0;
-    numberFired = 0;
+    if (numberPose === 5) {
+        if (tryFireNumber(5)) {
+            const target = photos[4];
+            setStatus(target ? '第 5 张照片' : `没有第 5 张 · 一共 ${photos.length} 张`);
+            return;
+        }
+        // 还没保持满：落到下面的张掌判定，这一帧先散开
+    } else {
+        numberCandidate = 0;
+        numberFired = 0;
+    }
 
-    // 先判握拳：否则大拇指贴近食指时会被误判成「捏合」
     if (extensionRatio < g.fistExtensionRatio) {
         STATE.mode = 'TREE';
         STATE.focusTarget = null;
-    } else if (pinchRatio < g.pinchRatio) {
-        if (STATE.mode !== 'FOCUS') {
-            STATE.mode = 'FOCUS';
-            const photos = particleSystem.filter((p) => p.type === 'PHOTO');
-            STATE.focusTarget = photos.length
-                ? photos[Math.floor(Math.random() * photos.length)].mesh
-                : null;
-        }
     } else if (extensionRatio > g.openExtensionRatio) {
         STATE.mode = 'SCATTER';
         STATE.focusTarget = null;
     }
 
-    setStatus(MODE_LABEL[STATE.mode] ?? STATE.mode);
+    if (numberPose === 5 && STATE.mode === 'SCATTER') {
+        setStatus('张开 · 星云（保持不动放大第 5 张）');
+    } else {
+        setStatus(MODE_LABEL[STATE.mode] ?? STATE.mode);
+    }
 }
